@@ -106,6 +106,12 @@ idf.py -p /dev/ttyUSB0 monitor
 #### 手动别名管理
 
 ```
+# 设置本设备名称（重启后生效）
+myname set <namestring>
+
+# 查看本设备名称
+myname show
+
 # 发送whois查询
 whois <namestring>
 
@@ -124,12 +130,6 @@ send <mac_address> <message>
 
 # 回复最近收到消息的设备
 resp <string>
-
-# 设置本设备名称（重启后生效）
-myname set <namestring>
-
-# 查看本设备名称
-myname show
 ```
 
 ### 3. 数据包重传机制
@@ -165,22 +165,22 @@ esp-now-uart/
 
 ### 通信流程图
 ```
-User1                                                      User2
-  │                                                          │
-  │ UART                                                UART │
-  │ (串口通信)                                      (串口通信) │
-  │                                                          │
-  ▼                                                          ▼
-┌──────────────────┐        ESP-NOW        ┌──────────────────┐
-│  ESP32-S3        │      (无线信号)       │  ESP32-S3        │
-│   Dongle1        │◄──────────────────────►│   Dongle2        │
-│                  │   点对点通信           │                  │
-│  - 接收 UART     │   (可靠/低功耗)      │  - 接收 UART     │
-│  - 转发 ESP-NOW  │   距离：100-200m      │  - 转发 ESP-NOW  │
-│  - 处理数据      │   延迟：< 10ms        │  - 处理数据      │
-└──────────────────┘                       └──────────────────┘
-       △                                            △
-       │                                            │
+User1                                                                     User2
+  │                                                                        │
+  │ UART                                                              UART │
+  │ (串口通信)                                                  (串口通信) │
+  │                                                                        │
+  ▼                                                                        ▼
+┌──────────────────┐        ESP-NOW               ┌──────────────────┐
+│  ESP32-S3        │      (无线信号)                                │  ESP32-S3        │
+│   Dongle1        │                  ◄─────────────►│   Dongle2        │
+│                  │   点对点通信                                   │                  │
+│  - 接收 UART     │   (可靠/低功耗)                                │  - 接收 UART     │
+│  - 转发 ESP-NOW  │   距离：100-200m                               │  - 转发 ESP-NOW  │
+│  - 处理数据      │   延迟：< 10ms                                 │  - 处理数据      │
+└──────────────────┘                              └──────────────────┘
+       △                                                                            △
+       │                                                                            │
        └────────── 可双向通信 ──────────────────────┘
                 (消息互相转发)
 ```
@@ -358,6 +358,12 @@ idf.py -p /dev/ttyUSB0 monitor
 #### Manual Alias Management
 
 ```
+# Set this device's name (takes effect after restart)
+myname set <namestring>
+
+# View this device's name
+myname show
+
 # Send whois query
 whois <namestring>
 
@@ -376,12 +382,6 @@ send <mac_address> <message>
 
 # Reply to last received peer
 resp <string>
-
-# Set this device's name (takes effect after restart)
-myname set <namestring>
-
-# View this device's name
-myname show
 ```
 
 ### 3. Packet Retransmission Mechanism
@@ -423,18 +423,18 @@ User1                                                      User2
   │ (Serial Communication)                     (Serial Communication)
   │                                                          │
   ▼                                                          ▼
-┌──────────────────┐        ESP-NOW        ┌──────────────────┐
-│  ESP32-S3        │      (Wireless)       │  ESP32-S3        │
+┌──────────────────┐        ESP-NOW               ┌──────────────────┐
+│  ESP32-S3        │      (Wireless)                                │  ESP32-S3        │
 │   Dongle1        │◄──────────────────────►│   Dongle2        │
-│                  │   Point-to-Point       │                  │
-│  - Receive UART  │   (Reliable/Low-Power)│  - Receive UART  │
-│  - Forward       │   Range: 100-200m     │  - Forward       │
-│    ESP-NOW       │   Latency: < 10ms     │    ESP-NOW       │
-│  - Process data  │                       │  - Process data  │
-└──────────────────┘                       └──────────────────┘
-       △                                            △
-       │                                            │
-       └────── Bidirectional Communication ────────┘
+│                  │   Point-to-Point                               │                  │
+│  - Receive UART  │   (Reliable/Low-Power)                         │  - Receive UART  │
+│  - Forward       │   Range: 100-200m                              │  - Forward       │
+│    ESP-NOW       │   Latency: < 10ms                              │    ESP-NOW       │
+│  - Process data  │                                                │  - Process data  │
+└──────────────────┘                              └──────────────────┘
+       △                                                                     △
+       │                                                                     │
+       └────── Bidirectional Communication ──────────────┘
               (Messages relay to each other)
 ```
 
