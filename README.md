@@ -122,6 +122,9 @@ alias del <alias_name>
 send <alias_name> <message>
 send <mac_address> <message>
 
+# 回复最近收到消息的设备
+resp <string>
+
 # 设置本设备名称（重启后生效）
 myname set <namestring>
 
@@ -370,6 +373,9 @@ alias del <alias_name>
 # Send message using alias or MAC
 send <alias_name> <message>
 send <mac_address> <message>
+
+# Reply to last received peer
+resp <string>
 
 # Set this device's name (takes effect after restart)
 myname set <namestring>

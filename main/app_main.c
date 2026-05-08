@@ -32,6 +32,7 @@ static const char *ALIAS_NAMESPACE = "aliases";
 static const char *MYNAME_NAMESPACE = "myname";
 static const char *MYNAME_KEY = "name";
 static uint32_t s_send_count;
+static espnow_addr_t s_last_peer_mac = {0};
 
 static bool app_is_mac_address(const char *str)
 {
@@ -102,6 +103,18 @@ static bool app_get_myname(char *name, size_t name_size)
     return ret == ESP_OK;
 }
 
+static void app_update_last_peer_mac(const uint8_t *src_addr)
+{
+    if (src_addr && !ESPNOW_ADDR_IS_EMPTY(src_addr)) {
+        memcpy(s_last_peer_mac, src_addr, sizeof(s_last_peer_mac));
+    }
+}
+
+static bool app_has_last_peer_mac(void)
+{
+    return !ESPNOW_ADDR_IS_EMPTY(s_last_peer_mac);
+}
+
 static esp_err_t app_store_alias(const char *name, const char *mac_str)
 {
     if (strlen(name) > NVS_KEY_NAME_MAX_SIZE - 1) {
@@ -159,6 +172,52 @@ static int app_whois_cmd(int argc, char **argv)
     return ESP_OK;
 }
 
+static int app_resp_cmd(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("Usage: resp <string>\n");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!app_has_last_peer_mac()) {
+        printf("No peer MAC recorded yet, cannot send resp\n");
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    char payload[ESPNOW_DATA_LEN + 1] = {0};
+    size_t payload_len = 0;
+    for (int i = 1; i < argc; i++) {
+        int written = snprintf(payload + payload_len, sizeof(payload) - payload_len,
+                               "%s%s", i == 1 ? "" : " ", argv[i]);
+        if (written < 0 || (size_t)written >= sizeof(payload) - payload_len) {
+            printf("Payload too long: max %u bytes\n", (unsigned int)ESPNOW_DATA_LEN);
+            return ESP_ERR_INVALID_SIZE;
+        }
+        payload_len += written;
+    }
+
+    espnow_frame_head_t frame_head = {
+        .retransmit_count = CONFIG_RETRY_NUM,
+        .broadcast = false,
+    };
+
+    esp_err_t ret = espnow_add_peer(s_last_peer_mac, NULL);
+    if (ret != ESP_OK) {
+        printf("<%s> espnow_add_peer, dest: " MACSTR "\n", esp_err_to_name(ret), MAC2STR(s_last_peer_mac));
+        return ret;
+    }
+
+    ret = espnow_send(ESPNOW_DATA_TYPE_DATA, s_last_peer_mac, payload, payload_len, &frame_head, portMAX_DELAY);
+    if (ret != ESP_OK) {
+        printf("<%s> espnow_send\n", esp_err_to_name(ret));
+        return ret;
+    }
+
+    printf("resp send, dest: " MACSTR ", size: %u, data: %.*s\n",
+           MAC2STR(s_last_peer_mac), (unsigned int)payload_len, (int)payload_len, payload);
+    return ESP_OK;
+}
+
 static int app_send_cmd(int argc, char **argv)
 {
     if (argc < 3) {
@@ -186,40 +245,61 @@ static int app_send_cmd(int argc, char **argv)
         return ESP_ERR_INVALID_ARG;
     }
 
-    char payload[ESPNOW_DATA_LEN + 1] = {0};
-    size_t payload_len = 0;
-
+    // Build full payload, converting escaped "\\n" to real newline characters.
+    // Use a temporary buffer larger than a single ESP-NOW packet; it will be split later.
+    char full_payload[ESPNOW_DATA_LEN * 4 + 1] = {0};
+    size_t full_len = 0;
     for (int i = 2; i < argc; i++) {
-        int written = snprintf(payload + payload_len, sizeof(payload) - payload_len,
-                               "%s%s", i == 2 ? "" : " ", argv[i]);
-        if (written < 0 || (size_t)written >= sizeof(payload) - payload_len) {
-            printf("Payload too long: max %u bytes\n", (unsigned int)ESPNOW_DATA_LEN);
-            return ESP_ERR_INVALID_SIZE;
+        const char *src = argv[i];
+        while (*src) {
+            if (src[0] == '\\' && src[1] == 'n') {
+                // escaped newline => actual newline
+                if (full_len >= sizeof(full_payload) - 1) goto overflow;
+                full_payload[full_len++] = '\n';
+                src += 2;
+                continue;
+            }
+            if (full_len >= sizeof(full_payload) - 1) goto overflow;
+            full_payload[full_len++] = *src++;
         }
-        payload_len += written;
+        // add space between arguments (except after the last one)
+        if (i < argc - 1) {
+            if (full_len >= sizeof(full_payload) - 1) goto overflow;
+            full_payload[full_len++] = ' ';
+        }
     }
+    full_payload[full_len] = '\0';
 
+    // Split into ESP-NOW packets of maximum ESPNOW_DATA_LEN bytes.
+    size_t offset = 0;
     espnow_frame_head_t frame_head = {
         .retransmit_count = CONFIG_RETRY_NUM,
-        .broadcast        = false,
+        .broadcast = false,
     };
-
+    // Ensure peer is added once.
     esp_err_t ret = espnow_add_peer(dest_addr, NULL);
     if (ret != ESP_OK) {
         printf("<%s> espnow_add_peer, dest: " MACSTR "\n", esp_err_to_name(ret), MAC2STR(dest_addr));
         return ret;
     }
-
-    ret = espnow_send(ESPNOW_DATA_TYPE_DATA, dest_addr, payload, payload_len, &frame_head, portMAX_DELAY);
-    if (ret != ESP_OK) {
-        printf("<%s> espnow_send\n", esp_err_to_name(ret));
-        return ret;
+    while (offset < full_len) {
+        size_t chunk_len = full_len - offset;
+        if (chunk_len > ESPNOW_DATA_LEN) chunk_len = ESPNOW_DATA_LEN;
+        ret = espnow_send(ESPNOW_DATA_TYPE_DATA, dest_addr, (uint8_t *)full_payload + offset, chunk_len, &frame_head, portMAX_DELAY);
+        if (ret != ESP_OK) {
+            printf("<%s> espnow_send (offset %zu)\n", esp_err_to_name(ret), offset);
+            return ret;
+        }
+        offset += chunk_len;
     }
 
     printf("espnow_send, count: %" PRIu32 ", dest: " MACSTR ", size: %u, data: %.*s\n",
-           s_send_count++, MAC2STR(dest_addr), (unsigned int)payload_len, (int)payload_len, payload);
-
+           s_send_count++, MAC2STR(dest_addr), (unsigned int)full_len, (int)full_len, full_payload);
     return ESP_OK;
+
+overflow:
+    printf("Payload too long: max %u bytes\n", (unsigned int)ESPNOW_DATA_LEN);
+    return ESP_ERR_INVALID_SIZE;
 }
 
 static int app_alias_cmd(int argc, char **argv)
@@ -492,6 +572,13 @@ static void app_console_register_commands(void)
         .func = &app_send_cmd,
     };
 
+    const esp_console_cmd_t resp_cmd = {
+        .command = "resp",
+        .help = "Reply to the last received peer MAC",
+        .hint = "<string>",
+        .func = &app_resp_cmd,
+    };
+
     const esp_console_cmd_t whois_cmd = {
         .command = "whois",
         .help = "Broadcast whois query to discover a named device",
@@ -521,6 +608,7 @@ static void app_console_register_commands(void)
     };
 
     ESP_ERROR_CHECK(esp_console_cmd_register(&send_cmd));
+    ESP_ERROR_CHECK(esp_console_cmd_register(&resp_cmd));
     ESP_ERROR_CHECK(esp_console_cmd_register(&whois_cmd));
     ESP_ERROR_CHECK(esp_console_cmd_register(&showmac_cmd));
     ESP_ERROR_CHECK(esp_console_cmd_register(&alias_cmd));
@@ -634,6 +722,8 @@ static esp_err_t app_handle_espnow_data(uint8_t *src_addr, void *data,
     ESP_PARAM_CHECK(data);
     ESP_PARAM_CHECK(size);
     ESP_PARAM_CHECK(rx_ctrl);
+
+    app_update_last_peer_mac(src_addr);
 
     size_t payload_len = size < ESPNOW_DATA_LEN ? size : ESPNOW_DATA_LEN;
     char payload[ESPNOW_DATA_LEN + 1] = {0};
