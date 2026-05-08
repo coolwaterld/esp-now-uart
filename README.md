@@ -128,27 +128,24 @@ esp-now-uart/
 
 ### 通信流程图
 ```
-发送设备                          接收设备1
-┌─────────────┐               ┌─────────────┐
-│   UART      │               │   UART      │
-│   输入      │               │   输出      │
-└──────┬──────┘               └──────▲──────┘
-       │                              │
-       │ 数据                         │ 数据
-       ▼                              │
-┌─────────────────────┐              │
-│  ESP32-S3 (主)     │   ESP-NOW    │
-│  - 接收 UART 数据  ├─────────────┤
-│  - 处理消息        │  无线信号   │ 接收设备2
-│  - 广播到所有节点  │             ├────────────┐
-└─────────────────────┘             │            │
-                                    ▼            ▼
-                              ┌─────────────┐┌─────────────┐
-                              │ ESP32-S3    ││ ESP32-S3    │
-                              │ (从1)       ││ (从2)       │
-                              │ - 接收      ││ - 接收      │
-                              │ - 转发UART  ││ - 转发UART  │
-                              └─────────────┘└─────────────┘
+User1                                                      User2
+  │                                                          │
+  │ UART                                                UART │
+  │ (串口通信)                                      (串口通信) │
+  │                                                          │
+  ▼                                                          ▼
+┌──────────────────┐        ESP-NOW        ┌──────────────────┐
+│  ESP32-S3        │      (无线信号)       │  ESP32-S3        │
+│   Dongle1        │◄──────────────────────►│   Dongle2        │
+│                  │   点对点通信           │                  │
+│  - 接收 UART     │   (可靠/低功耗)      │  - 接收 UART     │
+│  - 转发 ESP-NOW  │   距离：100-200m      │  - 转发 ESP-NOW  │
+│  - 处理数据      │   延迟：< 10ms        │  - 处理数据      │
+└──────────────────┘                       └──────────────────┘
+       △                                            △
+       │                                            │
+       └────────── 可双向通信 ──────────────────────┘
+                (消息互相转发)
 ```
 
 ## 应用场景
@@ -346,29 +343,25 @@ esp-now-uart/
 
 ### Communication Flow Diagram
 ```
-Transmitter Device                  Receiver Device1
-┌─────────────┐               ┌─────────────┐
-│   UART      │               │   UART      │
-│   Input     │               │   Output    │
-└──────┬──────┘               └──────▲──────┘
-       │                              │
-       │ Data                         │ Data
-       ▼                              │
-┌─────────────────────┐              │
-│  ESP32-S3 (Master) │   ESP-NOW    │
-│  - Receive UART    ├─────────────┤
-│  - Process message │  Wireless   │ Receiver Device2
-│  - Broadcast to    │  signal     ├────────────┐
-│    all nodes       │             │            │
-└─────────────────────┘             │            │
-                                    ▼            ▼
-                              ┌─────────────┐┌─────────────┐
-                              │ ESP32-S3    ││ ESP32-S3    │
-                              │ (Slave1)    ││ (Slave2)    │
-                              │ - Receive   ││ - Receive   │
-                              │ - Forward   ││ - Forward   │
-                              │   to UART   ││   to UART   │
-                              └─────────────┘└─────────────┘
+User1                                                      User2
+  │                                                          │
+  │ UART                                                UART │
+  │ (Serial Communication)                     (Serial Communication)
+  │                                                          │
+  ▼                                                          ▼
+┌──────────────────┐        ESP-NOW        ┌──────────────────┐
+│  ESP32-S3        │      (Wireless)       │  ESP32-S3        │
+│   Dongle1        │◄──────────────────────►│   Dongle2        │
+│                  │   Point-to-Point       │                  │
+│  - Receive UART  │   (Reliable/Low-Power)│  - Receive UART  │
+│  - Forward       │   Range: 100-200m     │  - Forward       │
+│    ESP-NOW       │   Latency: < 10ms     │    ESP-NOW       │
+│  - Process data  │                       │  - Process data  │
+└──────────────────┘                       └──────────────────┘
+       △                                            △
+       │                                            │
+       └────── Bidirectional Communication ────────┘
+              (Messages relay to each other)
 ```
 
 ## Use Cases
