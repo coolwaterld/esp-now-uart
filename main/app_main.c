@@ -89,6 +89,76 @@ static bool app_alias_find_by_mac(const uint8_t *mac, char *name, size_t name_si
     return false;
 }
 
+static bool app_get_myname(char *name, size_t name_size)
+{
+    nvs_handle_t handle = 0;
+    esp_err_t ret = nvs_open(MYNAME_NAMESPACE, NVS_READONLY, &handle);
+    if (ret != ESP_OK) {
+        return false;
+    }
+
+    ret = nvs_get_str(handle, MYNAME_KEY, name, &name_size);
+    nvs_close(handle);
+    return ret == ESP_OK;
+}
+
+static esp_err_t app_store_alias(const char *name, const char *mac_str)
+{
+    if (strlen(name) > NVS_KEY_NAME_MAX_SIZE - 1) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    nvs_handle_t handle = 0;
+    esp_err_t ret = nvs_open(ALIAS_NAMESPACE, NVS_READWRITE, &handle);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    ret = nvs_set_str(handle, name, mac_str);
+    if (ret == ESP_OK) {
+        ret = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return ret;
+}
+
+static esp_err_t app_send_broadcast(const char *payload, size_t payload_len)
+{
+    espnow_addr_t dest_addr;
+    memcpy(dest_addr, ESPNOW_ADDR_BROADCAST, sizeof(dest_addr));
+
+    espnow_frame_head_t frame_head = {
+        .retransmit_count = CONFIG_RETRY_NUM,
+        .broadcast = true,
+    };
+
+    return espnow_send(ESPNOW_DATA_TYPE_DATA, dest_addr, payload, payload_len, &frame_head, portMAX_DELAY);
+}
+
+static int app_whois_cmd(int argc, char **argv)
+{
+    if (argc != 2) {
+        printf("Usage: whois <namestring>\n");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    char payload[ESPNOW_DATA_LEN + 1] = {0};
+    int payload_len = snprintf(payload, sizeof(payload), "whois %s", argv[1]);
+    if (payload_len < 0 || payload_len >= (int)sizeof(payload)) {
+        printf("Payload too long\n");
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    esp_err_t ret = app_send_broadcast(payload, payload_len);
+    if (ret != ESP_OK) {
+        printf("<%s> espnow_send\n", esp_err_to_name(ret));
+        return ret;
+    }
+
+    printf("Broadcast: %s\n", payload);
+    return ESP_OK;
+}
+
 static int app_send_cmd(int argc, char **argv)
 {
     if (argc < 3) {
@@ -422,6 +492,13 @@ static void app_console_register_commands(void)
         .func = &app_send_cmd,
     };
 
+    const esp_console_cmd_t whois_cmd = {
+        .command = "whois",
+        .help = "Broadcast whois query to discover a named device",
+        .hint = "<namestring>",
+        .func = &app_whois_cmd,
+    };
+
     const esp_console_cmd_t showmac_cmd = {
         .command = "showmac",
         .help = "Show local STA MAC address",
@@ -444,6 +521,7 @@ static void app_console_register_commands(void)
     };
 
     ESP_ERROR_CHECK(esp_console_cmd_register(&send_cmd));
+    ESP_ERROR_CHECK(esp_console_cmd_register(&whois_cmd));
     ESP_ERROR_CHECK(esp_console_cmd_register(&showmac_cmd));
     ESP_ERROR_CHECK(esp_console_cmd_register(&alias_cmd));
     ESP_ERROR_CHECK(esp_console_cmd_register(&myname_cmd));
@@ -475,7 +553,81 @@ static void app_wifi_init()
     ESP_ERROR_CHECK(esp_wifi_start());
 }
 
-static esp_err_t app_uart_write_handle(uint8_t *src_addr, void *data,
+static esp_err_t app_handle_whois_query(uint8_t *src_addr, const char *namestring)
+{
+    char myname[NVS_KEY_NAME_MAX_SIZE] = {0};
+    if (!app_get_myname(myname, sizeof(myname))) {
+        return ESP_OK;
+    }
+
+    if (strcmp(myname, namestring) != 0) {
+        return ESP_OK;
+    }
+
+    uint8_t mac[6] = {0};
+    esp_err_t ret = esp_wifi_get_mac(WIFI_IF_STA, mac);
+    if (ret != ESP_OK) {
+        printf("<%s> esp_wifi_get_mac\n", esp_err_to_name(ret));
+        return ret;
+    }
+
+    char mac_str[18] = {0};
+    snprintf(mac_str, sizeof(mac_str), MACSTR, MAC2STR(mac));
+
+    char reply[ESPNOW_DATA_LEN + 1] = {0};
+    int reply_len = snprintf(reply, sizeof(reply), "iam %s %s", namestring, mac_str);
+    if (reply_len < 0 || reply_len >= (int)sizeof(reply)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    espnow_addr_t dest_addr = {0};
+    memcpy(dest_addr, src_addr, sizeof(dest_addr));
+    ret = espnow_add_peer(dest_addr, NULL);
+    if (ret != ESP_OK) {
+        printf("<%s> espnow_add_peer\n", esp_err_to_name(ret));
+        return ret;
+    }
+
+    espnow_frame_head_t frame_head = {
+        .retransmit_count = CONFIG_RETRY_NUM,
+        .broadcast = false,
+    };
+
+    ret = espnow_send(ESPNOW_DATA_TYPE_DATA, dest_addr, reply, reply_len, &frame_head, portMAX_DELAY);
+    if (ret != ESP_OK) {
+        printf("<%s> espnow_send\n", esp_err_to_name(ret));
+        return ret;
+    }
+
+    printf("Received broadcast: whois %s\n", namestring);
+    printf("Replied: iam %s %s\n", namestring, mac_str);
+
+    return ESP_OK;
+}
+
+static esp_err_t app_handle_iam_reply(uint8_t *src_addr, const char *payload)
+{
+    char namestring[NVS_KEY_NAME_MAX_SIZE] = {0};
+    char mac_str[18] = {0};
+
+    int matched = sscanf(payload, "iam %15s %17s", namestring, mac_str);
+    if (matched != 2) {
+        return ESP_OK;
+    }
+
+    printf("Received: iam %s %s\n", namestring, mac_str);
+
+    esp_err_t ret = app_store_alias(namestring, mac_str);
+    if (ret != ESP_OK) {
+        printf("<%s> store alias\n", esp_err_to_name(ret));
+        return ret;
+    }
+
+    printf("Saved alias: %s -> %s\n", namestring, mac_str);
+    return ESP_OK;
+}
+
+static esp_err_t app_handle_espnow_data(uint8_t *src_addr, void *data,
                                        size_t size, wifi_pkt_rx_ctrl_t *rx_ctrl)
 {
     ESP_PARAM_CHECK(src_addr);
@@ -483,11 +635,25 @@ static esp_err_t app_uart_write_handle(uint8_t *src_addr, void *data,
     ESP_PARAM_CHECK(size);
     ESP_PARAM_CHECK(rx_ctrl);
 
+    size_t payload_len = size < ESPNOW_DATA_LEN ? size : ESPNOW_DATA_LEN;
+    char payload[ESPNOW_DATA_LEN + 1] = {0};
+    memcpy(payload, data, payload_len);
+    payload[payload_len] = '\0';
+
+    if (strncmp(payload, "whois ", 6) == 0) {
+        const char *namestring = payload + 6;
+        return app_handle_whois_query(src_addr, namestring);
+    }
+
+    if (strncmp(payload, "iam ", 4) == 0) {
+        return app_handle_iam_reply(src_addr, payload);
+    }
+
     char alias_name[NVS_KEY_NAME_MAX_SIZE] = {0};
     if (app_alias_find_by_mac(src_addr, alias_name, sizeof(alias_name))) {
-        printf("[%s]: %.*s\n", alias_name, (int)size, (char *)data);
+        printf("[%s]: %.*s\n", alias_name, (int)payload_len, payload);
     } else {
-        printf("[" MACSTR "]: %.*s\n", MAC2STR(src_addr), (int)size, (char *)data);
+        printf("[" MACSTR "]: %.*s\n", MAC2STR(src_addr), (int)payload_len, payload);
     }
 
     return ESP_OK;
@@ -502,7 +668,7 @@ void app_main()
     espnow_config_t espnow_config = ESPNOW_INIT_CONFIG_DEFAULT();
     espnow_init(&espnow_config);
 
-    espnow_set_config_for_data_type(ESPNOW_DATA_TYPE_DATA, true, app_uart_write_handle);
+    espnow_set_config_for_data_type(ESPNOW_DATA_TYPE_DATA, true, app_handle_espnow_data);
 
     app_console_register_commands();
     app_console_start();

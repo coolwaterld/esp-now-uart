@@ -81,18 +81,52 @@ idf.py -p /dev/ttyUSB0 monitor
   - 可同时支持多个设备接收相同的广播消息
 
 ### 2. MAC 地址与别名管理
+
+#### 设备发现和注册
+
+**`whois <namestring>` - 设备发现命令**
+- 发送广播消息查询网络中是否存在指定名称的设备
+- 命令执行：在 UART 串口中提示"Broadcast: whois <namestring>"
+- 作用：在设备启动或网络中加入新设备时进行自动发现
+
+**自动应答机制**
+- 接收到 `whois <namestring>` 广播消息时：
+  - 检查本机的 `myname` 配置
+  - 如果 `myname` 等于查询的 `<namestring>`，则立即发送单播回复
+  - 回复内容：`iam <namestring> <本机MAC地址>`
+  - UART 串口提示："Received broadcast: whois <namestring>" 和 "Replied: iam <namestring> <MAC>"
+
+**自动保存发现的设备**
+- 接收到 `iam <namestring> <mac>` 单播回复消息时：
+  - 在 UART 串口提示："Received: iam <namestring> <mac>"
+  - 自动保存该设备映射到 Flash 中（NVS 存储）
+  - 存储格式：key=`<namestring>`, value=`<mac>`
+  - 如果 `<namestring>` 已存在，则覆盖旧的 MAC 地址
+
+#### 手动别名管理
+
 ```
+# 发送whois查询
+whois <namestring>
+
 # 查看已配置的别名
-show_aliases
+alias list
 
 # 添加别名映射
-add_alias <alias_name> <mac_address>
+alias set <alias_name> <mac_address>
 
 # 删除别名
-del_alias <alias_name>
+alias del <alias_name>
 
-# 使用别名发送消息
+# 使用别名或 MAC 发送消息
 send <alias_name> <message>
+send <mac_address> <message>
+
+# 设置本设备名称（重启后生效）
+myname set <namestring>
+
+# 查看本设备名称
+myname show
 ```
 
 ### 3. 数据包重传机制
@@ -296,18 +330,52 @@ idf.py -p /dev/ttyUSB0 monitor
   - Can simultaneously support multiple devices receiving the same broadcast message
 
 ### 2. MAC Address and Alias Management
+
+#### Device Discovery and Registration
+
+**`whois <namestring>` - Device Discovery Command**
+- Sends a broadcast message to query if a device with the specified name exists in the network
+- Command execution: Displays "Broadcast: whois <namestring>" on UART serial port
+- Purpose: Automatically discover devices during startup or when new devices join the network
+
+**Automatic Reply Mechanism**
+- When receiving `whois <namestring>` broadcast message:
+  - Check the device's `myname` configuration
+  - If `myname` matches the queried `<namestring>`, send a unicast reply immediately
+  - Reply content: `iam <namestring> <device's MAC address>`
+  - UART serial port displays: "Received broadcast: whois <namestring>" and "Replied: iam <namestring> <MAC>"
+
+**Auto-save Discovered Devices**
+- When receiving `iam <namestring> <mac>` unicast reply message:
+  - Display on UART serial port: "Discovered device: iam <namestring> <mac>"
+  - Automatically save device mapping to Flash (NVS storage)
+  - Storage format: key=`<namestring>`, value=`<mac>`
+  - If `<namestring>` already exists, overwrite the old MAC address
+
+#### Manual Alias Management
+
 ```
+# Send whois query
+whois <namestring>
+
 # View configured aliases
-show_aliases
+alias list
 
 # Add alias mapping
-add_alias <alias_name> <mac_address>
+alias set <alias_name> <mac_address>
 
 # Delete alias
-del_alias <alias_name>
+alias del <alias_name>
 
-# Send message using alias
+# Send message using alias or MAC
 send <alias_name> <message>
+send <mac_address> <message>
+
+# Set this device's name (takes effect after restart)
+myname set <namestring>
+
+# View this device's name
+myname show
 ```
 
 ### 3. Packet Retransmission Mechanism
